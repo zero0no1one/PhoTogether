@@ -1,47 +1,163 @@
-# Photogether
+<div align="center">
 
-A standalone QR photo album app. Deploy it under **your own accounts** using Next.js on Vercel (or any Node.js host) and Supabase for authentication, Postgres, and private photo storage. No OpenAI account, ChatGPT sign-in, Sites runtime, or AI API key is required.
+# PhoTogether
 
-## Deploy on Vercel
+### Every angle. One album.
 
-1. Create a free [Supabase project](https://supabase.com/dashboard). Keep the database password private.
-2. In **SQL Editor**, run `supabase/migrations/001_photogether.sql` once. It creates the tables, server-only functions, and private `event-photos` storage bucket. Do not make this bucket public or add anonymous table/storage policies.
-3. In Supabase **Project Settings → API / API Keys**, copy the project URL, publishable key, and server secret key. The legacy `anon` and `service_role` keys also work in the corresponding variables below. Never expose the secret/service-role key to the browser or commit it.
-4. In [Vercel](https://vercel.com/new), import `zero0no1one/PhoTogether`. Select **Next.js**, use the repository root, keep the default `npm run build` command, and add these environment variables for Production (and Preview if needed):
+Collect everyone’s event photos with a single QR code.
 
-   | Variable | Value |
-   | --- | --- |
-   | `NEXT_PUBLIC_SUPABASE_URL` | Your project URL, such as `https://your-project.supabase.co` |
-   | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Your public/publishable key |
-   | `SUPABASE_SECRET_KEY` | Your server secret key; mark sensitive and never prefix with `NEXT_PUBLIC_` |
+**Scan · Snap · Share**
 
-5. Deploy. In Supabase **Authentication → URL Configuration**, set **Site URL** to the resulting HTTPS address and add the exact `https://your-site.vercel.app/auth/callback` URL to **Redirect URLs**. For local development, also allow `http://localhost:3000/auth/callback`. For preview deployments, add the preview callback URLs you intend to use.
-6. In Supabase **Authentication → Providers**, enable **Email**. Configure [custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) for public signup confirmations and password reset mail. The built-in email sender is restricted and rate-limited, so it is not a general-purpose production mail service. With default settings, only allowed project-team addresses can receive its emails.
-7. Open the site, choose **Organizer sign in → Create an account**, confirm the email, then create an event. Share its QR code with guests. They do not need accounts.
+[Getting started](#getting-started) · [Deploy to Vercel](#deploy-to-vercel) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
-If you change public environment variables, redeploy: Next.js embeds those values in the browser build. Never use someone else's example keys.
+</div>
 
-### Free-tier capacity
+---
 
-- [Vercel Hobby](https://vercel.com/docs/plans/hobby) is for personal, non-commercial projects. Other Node.js hosts can run this app using `npm run build` followed by `npm start`; it is not a static-only GitHub Pages site.
-- [Supabase Free](https://supabase.com/pricing) currently includes 1 GB of file storage, plus database/egress/auth limits. Photo storage is finite. The app's 2,000-photo album cap is a software maximum, **not** a promise that every album fits the free plan. Monitor usage, download/delete photos, or change your provider plan when necessary.
-- Supabase may pause inactive free projects. Restore them in its dashboard if your app loses access after inactivity.
-- Hosting and storage are in your accounts. Photos are uploaded directly to your Supabase bucket and remain there until deleted or removed by you. Account creation, provider setup, and any provider charges are yours to control.
+PhoTogether is a mobile-friendly photo sharing app for parties, reunions, weddings, and everyday get-togethers. An organizer creates an event and shares its QR code. Guests scan it, take photos or upload existing pictures, and see everyone’s contributions in one shared album.
 
-## Run locally
+You host the app and own the storage accounts. It runs on **Next.js + Supabase**, with no ChatGPT sign-in, OpenAI hosting, or AI API key required.
 
-Use Node.js 22 or newer:
+> **Deployment status:** This repository contains the standalone application. To use accounts and photo uploads, connect your own Supabase project and deploy to an HTTPS host. The landing page can run without credentials.
+
+## Features
+
+| For organizers | For guests |
+| --- | --- |
+| Create a separate album for each event | Join by scanning a QR code—no account needed |
+| Download or print an event QR code | Take photos with the in-browser camera |
+| Copy and share invitation links | Upload existing JPEG, PNG, or WebP pictures |
+| View and download individual photos | Browse and download the shared album |
+| Delete photos and close or reopen uploads | See upload status and retry failed uploads |
+| Sign in with email and password | Use the app without installing anything |
+
+Camera shots taken inside PhoTogether upload automatically. Pictures taken separately in the phone’s normal camera app must be selected and uploaded manually.
+
+## How it works
+
+1. **Create an event.** Sign in as an organizer and give your gathering a name.
+2. **Share the QR code.** Print it, display it at the venue, or send the invite link.
+3. **Capture the moment.** Guests open the event and take or upload photos.
+4. **Enjoy the album.** Everyone with the event link can view and download the photos.
+
+```mermaid
+flowchart LR
+    A[Organizer creates event] --> B[QR code or invite link]
+    B --> C[Guests open event]
+    C --> D[Camera or photo selection]
+    D --> E[Private Supabase storage]
+    E --> F[Shared event album]
+```
+
+## Technology
+
+| Layer | Technology |
+| --- | --- |
+| Application | Next.js App Router, React, TypeScript |
+| Organizer accounts | Supabase Auth with email/password |
+| Event and photo records | Supabase Postgres |
+| Photo files | Private Supabase Storage bucket |
+| QR generation | `qrcode` |
+| Tests | Node.js test runner and PGlite embedded Postgres |
+| Hosting | Vercel or another Node.js host |
+
+Photo bytes travel **directly from the guest’s browser to Supabase Storage**. The app server issues a scoped upload token and verifies the stored photo before it appears in the album. Large files do not need to pass through a Vercel function’s request body.
+
+## Getting started
+
+### Prerequisites
+
+- **Node.js 22 or newer** and npm.
+- A [Supabase account](https://supabase.com/dashboard) and a new project.
+- A [Vercel account](https://vercel.com/new), or another Node.js hosting service, for deployment.
+
+### 1. Clone and install
+
+```sh
+git clone https://github.com/zero0no1one/PhoTogether.git
+cd PhoTogether
+npm ci
+```
+
+### 2. Set up the database and storage
+
+In your Supabase project, open **SQL Editor** and run:
+
+[`supabase/migrations/001_photogether.sql`](supabase/migrations/001_photogether.sql)
+
+The migration creates the event/photo tables, upload reservation functions, access restrictions, and the private `event-photos` storage bucket.
+
+> Run this initial migration once against a fresh project. For future schema changes, add a new migration. Keep the bucket private and do not add public table or storage policies.
+
+### 3. Configure environment variables
+
+Copy [`.env.example`](.env.example) to `.env.local`:
+
+**macOS / Linux**
+
+```sh
+cp .env.example .env.local
+```
+
+**Windows PowerShell**
 
 ```powershell
-npm ci
 Copy-Item .env.example .env.local
-# Fill .env.local with your own Supabase values, then:
+```
+
+Fill it with values from your Supabase project’s **API / API Keys** settings. See [Configuration](#configuration) below.
+
+### 4. Configure organizer authentication
+
+In Supabase:
+
+1. Enable the **Email** provider under **Authentication → Providers**.
+2. Set **Site URL** to `http://localhost:3000` while developing locally.
+3. Add `http://localhost:3000/auth/callback` to the allowed **Redirect URLs**.
+4. Configure [custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) for public signup confirmations and password reset emails.
+
+Supabase’s built-in email sender is restricted to project-team addresses and has tight rate limits. It is suitable for initial testing, but public accounts need an appropriate email delivery setup.
+
+### 5. Start the app
+
+```sh
 npm run dev
 ```
 
-Open `http://localhost:3000`. The landing page and build work without credentials; login, albums, and uploads require a configured Supabase project. HTTPS is needed for phone camera access outside localhost. A phone's `localhost` points to the phone, so use the deployed HTTPS site for real-device tests.
+Open [localhost:3000](http://localhost:3000). Choose **Organizer sign in → Create an account**, confirm your email, then create your first event.
 
-For a generic Node.js server:
+## Configuration
+
+| Variable | Where it is used | Description |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Browser and server | Your project URL, such as `https://your-project.supabase.co` |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser and server | Supabase publishable key; the legacy `anon` key also works |
+| `SUPABASE_SECRET_KEY` | Server only | Supabase secret key; the legacy `service_role` key also works |
+
+**Keep the server secret private.** Never prefix it with `NEXT_PUBLIC_`, include it in browser code, or commit it to Git. `.env.local` is ignored; `.env.example` contains placeholders only.
+
+Next.js embeds public environment variables during the build. After changing them on your host, redeploy the app.
+
+## Deploy to Vercel
+
+1. Complete the Supabase setup above.
+2. Open [Vercel’s new project page](https://vercel.com/new) and import `zero0no1one/PhoTogether`.
+3. Select **Next.js** and use the repository root. Keep the default build command, `npm run build`.
+4. Add all three [environment variables](#configuration) to the deployment environment. Configure Preview separately if you use it.
+5. Deploy and copy the resulting HTTPS URL.
+6. In Supabase **Authentication → URL Configuration**, set **Site URL** to that URL and allow its exact callback URL:
+
+   ```text
+   https://your-site.vercel.app/auth/callback
+   ```
+
+7. Test account creation, email confirmation, and an event upload from a second phone.
+
+For a custom domain, update both the Site URL and allowed callback URL. Add preview callback URLs only for the preview deployments you intend to use.
+
+### Other hosting services
+
+Any compatible Node.js host can run the app:
 
 ```sh
 npm ci
@@ -49,33 +165,91 @@ npm run build
 npm start
 ```
 
-Provide the same environment variables at build and runtime. Run behind an HTTPS reverse proxy that preserves the request origin. The app defaults to port 3000; set `PORT` if your host requires another port.
+Provide the environment variables at build and runtime, use HTTPS, and preserve the request origin when configuring a reverse proxy. The default port is `3000`; set `PORT` if required by the host.
 
-## How uploads and access work
+This application needs server routes, authentication, and persistent storage. It is **not a static-only GitHub Pages site**.
 
-- Organizers use Supabase email/password sessions. The server validates the current user with Supabase and checks event ownership on management operations. Caller-supplied identity headers are not trusted.
-- Guests carry an unguessable event token in the QR link. Anyone receiving that link can upload to, view, and download that event's photos; do not post private event links publicly.
-- The server reserves a photo and returns a signed upload token restricted to that object. The browser uploads bytes directly to Supabase, avoiding Vercel's function request-body limit. The server verifies the stored size, content type, and file signature before publishing the photo in the album.
-- The bucket stays private. Photo viewing and downloads receive short-lived signed URLs after the event token is checked. No service secret is sent to guests.
-- Uploads accept JPEG, PNG, or WebP up to 15 MB each. Camera shots are resized and saved as JPEG. Native phone/library HEIC files must be converted or retaken inside the web camera.
-- Row locks enforce the 2,000-photo cap and prevent retry duplicates. There is a limit of 50 events per organizer and 300 upload reservation requests per event per minute. Closing an event stops new reservations; already-reserved uploads can finish or retry.
-- Failed uploads stay in the browser queue until retried or the page closes. Abandoned reservations count toward album capacity. If needed, an administrator can inspect old `pending` photo records, remove corresponding storage objects through the Supabase Storage API/dashboard, and then remove those records. Do not delete rows directly from `storage.objects`.
-- Keep the page open until uploads finish. Photos taken separately in the phone's normal camera app are not collected automatically.
+### Free hosting and storage
 
-## Checks
+- [Vercel Hobby](https://vercel.com/docs/plans/hobby) is intended for personal, non-commercial use. Check its current terms before deploying a business service.
+- [Supabase’s plans](https://supabase.com/pricing) have storage, database, authentication, and bandwidth quotas. The app’s album limit does not guarantee that all photos fit in a free plan.
+- Monitor usage in your own dashboards. If an inactive free Supabase project is paused, restore it before using the app again.
 
-```sh
-npm run typecheck
-npm test
-npm run build
+## Privacy and access
+
+- **Organizers must sign in.** Management requests validate the account and event ownership on the server.
+- **Guests use the event link.** Anyone with that link can upload, view, and download that event’s photos. Forwarding the link forwards access.
+- **Files stay in a private bucket.** The server checks the event token before issuing short-lived viewing/download URLs.
+- **Database access is restricted.** Guests cannot directly enumerate event or photo tables. Privileged operations run through the server.
+- **Retries reuse the upload identity.** An interrupted request can resume without publishing the same upload twice.
+- **Photos belong in your storage account.** Manage retention, exports, and deletion through the app and your Supabase project.
+
+## Limits and supported files
+
+| Setting | Current limit or behavior |
+| --- | --- |
+| Photo formats | JPEG, PNG, WebP |
+| File size | Up to 15 MB per photo |
+| Album capacity | Up to 2,000 photo reservations, including unfinished uploads |
+| Organizer capacity | Up to 50 events per account |
+| Upload reservation rate | Up to 300 requests per event per minute |
+| Camera captures | Resized to a maximum 2,560-pixel long edge and saved as JPEG |
+| Closed events | New upload reservations stop; already-reserved uploads can finish |
+| Upload queue | Kept in the current page; keep it open until uploads finish |
+| Internet connection | Required |
+
+HEIC, video, offline uploads, background capture, ZIP downloads, and automatic collection from the phone’s normal camera app are not implemented.
+
+Abandoned uploads reserve album space. If cleanup is needed, inspect old `pending` photo records, remove the corresponding files through the Supabase Storage API/dashboard, then remove those records. Do not delete rows directly from `storage.objects`.
+
+## Development and testing
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start local development |
+| `npm run build` | Build the production application and check TypeScript |
+| `npm start` | Serve the production build |
+| `npm run typecheck` | Run TypeScript checks |
+| `npm test` | Run the automated test suite |
+
+The tests cover database privileges, event/album caps, upload closure, retry deduplication, rate limits, file validation, and direct-to-storage upload behavior. Database tests run the actual migration in embedded Postgres; they do not connect to a hosted Supabase account.
+
+Before using a deployment at an event, test:
+
+- Signup, confirmation email, password reset, and sign-in/out.
+- A QR scanned from another phone and photo visibility across devices.
+- Camera permission denial, camera switching, and library uploads.
+- A photo larger than 4.5 MB, upload retries, and individual downloads.
+- Event isolation, organizer-only deletion, and closing/reopening uploads.
+
+Hosted email delivery, storage integration, and iOS/Android camera behavior require your configured accounts and real-device testing.
+
+## Project structure
+
+```text
+app/                   Pages, organizer account screens, and API routes
+lib/                   Supabase clients, file validation, and upload helpers
+public/                Static assets
+supabase/migrations/   Database and private storage setup
+tests/                 Database, validation, and upload tests
+.env.example           Environment variable template
 ```
 
-The tests execute the actual Postgres migration using an embedded Postgres engine. They verify RLS/privileges, event and album limits, closure, retry identity, rate limits, and file validation. They do not contact a hosted Supabase account.
+## Troubleshooting
 
-After connecting your own accounts, smoke-test signup/confirmation, password reset, sign-in/out, event creation, a QR scanned on a second phone, camera permission denial, photo upload/retry/download, event separation, organizer deletion, and closing uploads. Verify a photo larger than 4.5 MB uploads directly to Supabase and appears in the gallery. Hosted storage, email delivery, and real iOS/Android cameras require this account/device check.
+| Problem | What to check |
+| --- | --- |
+| “Configure Supabase” or setup-related errors | Set all three environment variables and redeploy after changes |
+| Account confirmation or reset email does not arrive | Check SMTP configuration, allowed recipients, spam folder, and Supabase Auth logs |
+| Email link expires or returns to the wrong site | Verify the Site URL and exact `/auth/callback` redirect URL; request a new link |
+| Phone camera is unavailable | Use HTTPS, allow camera permission, or use the phone camera/upload fallback |
+| A QR works on a computer but not on a phone | Generate it on the deployed site; the phone’s `localhost` refers to the phone |
+| Upload fails | Check internet access, supported format, 15 MB limit, album capacity, and provider quotas; keep the page open to retry |
+| Cloud requests fail after inactivity | Check whether Supabase paused the project |
+| A closed event finishes an upload | Already-reserved uploads are allowed to complete; new reservations are blocked |
 
-## Moving from the original hosted prototype
+## Migrating from the original prototype
 
-This version starts with your own empty Supabase project. Existing prototype events, photos, organizer identities, and old QR links are **not automatically migrated**. Download any photos you want to keep from the old site before retiring it, recreate events on your new deployment, and distribute the new QR codes. Removing runtime dependencies from this repository does not delete data or unpublish the old deployment.
+The standalone app starts with your own Supabase project. Previous prototype events, photos, organizer identities, and QR links are not migrated automatically.
 
-The database setup file is an initial migration for a fresh project. Future schema changes should be new migrations rather than rerunning the initial file against populated tables.
+Download photos you want to retain before retiring the old deployment, create events on your new deployment, and distribute its new QR codes. Updating this repository does not delete old cloud data or unpublish an existing site.
