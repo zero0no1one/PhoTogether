@@ -8,7 +8,7 @@ Collect everyone’s event photos with a single QR code.
 
 **Scan · Snap · Share**
 
-[Getting started](#getting-started) · [Deploy to Vercel](#deploy-to-vercel) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
+[Getting started](#getting-started) · [Hosting](#hosting) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -59,9 +59,9 @@ flowchart LR
 | Photo files | Private Supabase Storage bucket |
 | QR generation | `qrcode` |
 | Tests | Node.js test runner and PGlite embedded Postgres |
-| Hosting | Vercel or another Node.js host |
+| Hosting | Any compatible Node.js host |
 
-Photo bytes travel **directly from the guest’s browser to Supabase Storage**. The app server issues a scoped upload token and verifies the stored photo before it appears in the album. Large files do not need to pass through a Vercel function’s request body.
+Photo bytes travel **directly from the guest’s browser to Supabase Storage**. The app server issues a scoped upload token and verifies the stored photo before it appears in the album. Large files do not need to pass through the application server.
 
 ## Getting started
 
@@ -69,7 +69,7 @@ Photo bytes travel **directly from the guest’s browser to Supabase Storage**. 
 
 - **Node.js 22 or newer** and npm.
 - A [Supabase account](https://supabase.com/dashboard) and a new project.
-- A [Vercel account](https://vercel.com/new), or another Node.js hosting service, for deployment.
+- A compatible Node.js hosting service for deployment.
 
 ### 1. Clone and install
 
@@ -138,24 +138,8 @@ Open [localhost:3000](http://localhost:3000). Choose **Organizer sign in → Cre
 
 Next.js embeds public environment variables during the build. After changing them on your host, redeploy the app.
 
-## Deploy to Vercel
+## Hosting
 
-1. Complete the Supabase setup above.
-2. Open [Vercel’s new project page](https://vercel.com/new) and import `zero0no1one/PhoTogether`.
-3. Select **Next.js** and use the repository root. Keep the default build command, `npm run build`.
-4. Add all three [environment variables](#configuration) to the deployment environment. Configure Preview separately if you use it.
-5. Deploy and copy the resulting HTTPS URL.
-6. In Supabase **Authentication → URL Configuration**, set **Site URL** to that URL and allow its exact callback URL:
-
-   ```text
-   https://your-site.vercel.app/auth/callback
-   ```
-
-7. Test account creation, email confirmation, and an event upload from a second phone.
-
-For a custom domain, update both the Site URL and allowed callback URL. Add preview callback URLs only for the preview deployments you intend to use.
-
-### Other hosting services
 
 Any compatible Node.js host can run the app:
 
@@ -167,11 +151,12 @@ npm start
 
 Provide the environment variables at build and runtime, use HTTPS, and preserve the request origin when configuring a reverse proxy. The default port is `3000`; set `PORT` if required by the host.
 
+In Supabase **Authentication → URL Configuration**, set **Site URL** to your deployed HTTPS address and add its exact `/auth/callback` URL to **Redirect URLs**, for example `https://photos.example.com/auth/callback`. Update these settings when changing domains.
+
 This application needs server routes, authentication, and persistent storage. It is **not a static-only GitHub Pages site**.
 
 ### Free hosting and storage
 
-- [Vercel Hobby](https://vercel.com/docs/plans/hobby) is intended for personal, non-commercial use. Check its current terms before deploying a business service.
 - [Supabase’s plans](https://supabase.com/pricing) have storage, database, authentication, and bandwidth quotas. The app’s album limit does not guarantee that all photos fit in a free plan.
 - Monitor usage in your own dashboards. If an inactive free Supabase project is paused, restore it before using the app again.
 
