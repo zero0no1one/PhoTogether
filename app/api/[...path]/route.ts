@@ -1,5 +1,6 @@
 import {adminClient,authClient,currentUser,isConfigured,PHOTO_BUCKET} from '@/lib/supabase/server';
 import {imageType,readImagePrefix,validPhotoInput,validEventDate} from '@/lib/photo-validation.mjs';
+import {isUuid,photoCursor,parsePhotoCursor,photoCursorFilter} from '@/lib/album-pagination.mjs';
 export const dynamic='force-dynamic';
 export const runtime='nodejs';
 export const maxDuration=30;
@@ -58,7 +59,8 @@ async function route(req:Request,{params}:{params:Promise<{path:string[]}>}){
     const created=row(checked(await db.rpc('create_photo_event',{p_owner:user.id,p_name:name,p_date:date||null,p_token:token})) as EventRow|EventRow[]);
     return json({id:created.id,token:created.token},201);
    }
-   if(!/^[0-9a-f-]{36}$/i.test(parts[1]||''))fail(404,'Event not found.');
+   if(!isUuid(parts[1]))fail(404,'Event not found.');
+   if(parts[2]==='photos'&&!isUuid(parts[3]))fail(404,'Photo not found.');
    const ev=checked(await db.from('events').select('*').eq('id',parts[1]).eq('owner',user.id).maybeSingle()) as EventRow|null;if(!ev)fail(404,'Event not found.');
    if(parts.length===2&&method==='PATCH'){
     const input=await body(req);if(typeof input.closed!=='boolean')fail(400,'Choose an upload status.');checked(await db.from('events').update({closed:input.closed}).eq('id',ev.id));return json({ok:true});
@@ -72,12 +74,18 @@ async function route(req:Request,{params}:{params:Promise<{path:string[]}>}){
   }
   if(parts[0]==='albums'){
    if(!/^[0-9a-f]{64}$/i.test(parts[1]||''))fail(404,'This event link is invalid. Ask the organizer for a new QR code.');
+   if(parts[2]==='photos'&&parts[3]&&!isUuid(parts[3]))fail(404,'Photo not found.');
    const ev=checked(await db.from('events').select('*').eq('token',parts[1]).maybeSingle()) as EventRow|null;if(!ev)fail(404,'This event link is invalid. Ask the organizer for a new QR code.');
    if(parts.length===2&&method==='GET'){
     const user=await currentUser(),offset=Math.max(0,Math.min(2000,parseInt(url.searchParams.get('offset')||'0')||0));
-    const list=checked(await db.from('photos').select('id,created').eq('event_id',ev.id).eq('status','ready').order('created',{ascending:false}).order('id',{ascending:false}).range(offset,offset+40))||[];
+    const before=url.searchParams.get('before'),cursor=before?parsePhotoCursor(before):null;
+    if(before&&!cursor)fail(400,'Invalid gallery cursor. Refresh the album and try again.');
+    let query=db.from('photos').select('id,created').eq('event_id',ev.id).eq('status','ready').order('created',{ascending:false}).order('id',{ascending:false});
+    if(cursor)query=query.or(photoCursorFilter(cursor));
+    const list=checked(await query.range(cursor?0:offset,(cursor?0:offset)+40))||[];
     const counted=await db.from('photos').select('id',{count:'exact',head:true}).eq('event_id',ev.id).eq('status','ready');if(counted.error)throw counted.error;
-    return json({event:{id:ev.id,name:ev.name,date:ev.date||'',closed:ev.closed,photoCount:counted.count||0,isOwner:user?.id===ev.owner},photos:list.slice(0,40),hasMore:list.length>40});
+    const page=list.slice(0,40);
+    return json({event:{id:ev.id,name:ev.name,date:ev.date||'',closed:ev.closed,photoCount:counted.count||0,isOwner:user?.id===ev.owner},photos:page,hasMore:list.length>40,nextCursor:photoCursor(page.at(-1))});
    }
    if(parts[2]==='photos'&&parts[3]&&method==='GET'){
     const p=checked(await db.from('photos').select('*').eq('id',parts[3]).eq('event_id',ev.id).eq('status','ready').maybeSingle()) as PhotoRow|null;if(!p)fail(404,'Photo not found.');
@@ -95,7 +103,7 @@ async function route(req:Request,{params}:{params:Promise<{path:string[]}>}){
     return json({id:p.id,key:p.key,uploadToken:signed.token,bucket:PHOTO_BUCKET},201);
    }
    if(parts[2]==='photos'&&parts[3]&&parts[4]==='complete'&&method==='POST'){
-    const input=await body(req);if(typeof input.uploadId!=='string')fail(400,'Invalid upload.');
+    const input=await body(req);if(!isUuid(input.uploadId))fail(400,'Invalid upload.');
     const p=checked(await db.from('photos').select('*').eq('id',parts[3]).eq('event_id',ev.id).eq('upload_id',input.uploadId).maybeSingle()) as PhotoRow|null;
     if(!p||p.status==='deleting')fail(404,'Photo not found.');if(p.status==='ready')return json({id:p.id});
     const info=await storage.info(p.key);if(info.error||!info.data)fail(409,'The photo has not reached storage yet. Please retry.');
