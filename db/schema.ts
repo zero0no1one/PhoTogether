@@ -1,4 +1,0 @@
-import {sqliteTable,text,integer,uniqueIndex} from 'drizzle-orm/sqlite-core';
-export const events=sqliteTable('events',{id:text('id').primaryKey(),owner:text('owner').notNull(),token:text('token').notNull().unique(),name:text('name').notNull(),date:text('date').notNull(),closed:integer('closed').notNull().default(0),created:integer('created').notNull()});
-export const photos=sqliteTable('photos',{id:text('id').primaryKey(),eventId:text('event_id').notNull().references(()=>events.id),uploadId:text('upload_id').notNull(),key:text('key').notNull(),type:text('type').notNull(),size:integer('size').notNull(),ready:integer('ready').notNull().default(0),created:integer('created').notNull()},t=>[uniqueIndex('photo_upload').on(t.eventId,t.uploadId)]);
-export const rates=sqliteTable('rates',{key:text('key').primaryKey(),count:integer('count').notNull(),expires:integer('expires').notNull()});

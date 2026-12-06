@@ -1,53 +1,126 @@
-import {env} from 'cloudflare:workers';
-import {getChatGPTUser} from '../../chatgpt-auth';
+import {adminClient,authClient,currentUser,isConfigured,PHOTO_BUCKET} from '@/lib/supabase/server';
+import {imageType,readImagePrefix,validPhotoInput,validEventDate} from '@/lib/photo-validation.mjs';
 export const dynamic='force-dynamic';
+export const runtime='nodejs';
+export const maxDuration=30;
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
 class HttpError extends Error{constructor(public status:number,message:string){super(message)}}
 function fail(status:number,message:string):never{throw new HttpError(status,message)}
-type EventRow={id:string;owner:string;token:string;name:string;date:string;closed:number;created:number};
+function checked<T>({data,error}:{data:T;error:{message:string}|null}):T{if(error)throw new Error(error.message);return data}
+function row<T>(value:T|T[]):T{return Array.isArray(value)?value[0]:value}
+type EventRow={id:string;owner:string;token:string;name:string;date:string|null;closed:boolean;created:number};
+type PhotoRow={id:string;event_id:string;upload_id:string;key:string;type:string;size:number;status:string;created:number};
+async function body(req:Request):Promise<Record<string,unknown>>{
+ const reader=req.body?.getReader();if(!reader)fail(400,'Missing request.');let text='',size=0;const decoder=new TextDecoder();
+ while(true){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>8192){await reader.cancel();fail(413,'This endpoint accepts photo details only. Upload photo bytes directly to storage.')}text+=decoder.decode(next.value,{stream:true})}
+ try{const result=JSON.parse(text+decoder.decode());if(!result||typeof result!=='object'||Array.isArray(result))fail(400,'Invalid request.');return result}catch{fail(400,'Invalid JSON request.')}
+}
 async function route(req:Request,{params}:{params:Promise<{path:string[]}>}){
- const db=env.DB!,bucket=env.BUCKET!;const parts=(await params).path;const url=new URL(req.url);const method=req.method;
- if(method!=='GET' && req.headers.get('origin')!==url.origin) return json({error:'Please use this website to make changes.'},403);
+ const parts=(await params).path,url=new URL(req.url),method=req.method;
+ if(method!=='GET'&&req.headers.get('origin')!==url.origin)return json({error:'Please use this website to make changes.'},403);
  try{
- if(parts[0]==='me') {const u=await getChatGPTUser();return json({user:u?{name:u.displayName}:null})}
- if(!db||!bucket)fail(503,'Cloud storage is not available yet. Please try again shortly.');
- if(parts[0]==='events'){
-  const user=await getChatGPTUser();if(!user)fail(401,'Sign in to manage your events.');
-  if(parts.length===1&&method==='GET'){const r=await db.prepare('SELECT e.*, (SELECT count(*) FROM photos p WHERE p.event_id=e.id AND p.ready=1) AS photoCount FROM events e WHERE owner=? ORDER BY created DESC').bind(user.userId).all();return json({events:r.results})}
-  if(parts.length===1&&method==='POST'){
-   const body=await req.json() as {name?:string;date?:string};const name=typeof body.name==='string'?body.name.trim():'';if(!name||name.length>100)fail(400,'Use an event name between 1 and 100 characters.');const date=body.date||'';if(date&&!/^\d{4}-\d{2}-\d{2}$/.test(date))fail(400,'Choose a valid date.');
-   const count=await db.prepare('SELECT count(*) n FROM events WHERE owner=?').bind(user.userId).first<{n:number}>();if(count!.n>=50)fail(400,'You can create up to 50 events.');
-   const id=crypto.randomUUID(),token=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');await db.prepare('INSERT INTO events(id,owner,token,name,date,created) VALUES(?,?,?,?,?,?)').bind(id,user.userId,token,name,date,Date.now()).run();return json({id,token},201);
+  if(parts[0]==='me'&&method==='GET'){const user=await currentUser();return json({configured:isConfigured(),user:user?{name:user.user_metadata?.name||user.email?.split('@')[0]||'Organizer'}:null})}
+  if(!isConfigured())fail(503,'The organizer needs to configure Supabase first. See the deployment guide.');
+  if(parts[0]==='auth'&&parts.length===1&&method==='POST'){
+   const input=await body(req),client=await authClient();
+   if(input.action==='signout'){const {error}=await client.auth.signOut();if(error)throw error;return json({ok:true})}
+   const email=typeof input.email==='string'?input.email.trim():'',password=typeof input.password==='string'?input.password:'';
+   if(input.action==='updatePassword'){
+    const user=await currentUser();if(!user)fail(401,'Open the password reset link from your email first.');if(password.length<8||password.length>128)fail(400,'Use a password between 8 and 128 characters.');
+    const {error}=await client.auth.updateUser({password});if(error)fail(400,'Could not update your password. Try a new reset link.');return json({ok:true});
+   }
+   if(!email||email.length>254)fail(400,'Enter your email address.');
+   if(input.action==='reset'){
+    const {error}=await client.auth.resetPasswordForEmail(email,{redirectTo:url.origin+'/auth/callback?next='+encodeURIComponent('/login?mode=reset')});
+    if(error)fail(400,'Could not request a reset email. Please wait and retry.');return json({message:'If this address has an account, a password reset link is on its way.'});
+   }
+   if(!password||password.length>128)fail(400,'Enter your password.');
+   if(input.action==='signup'){
+    if(password.length<8)fail(400,'Use a password with at least 8 characters.');
+    const {data,error}=await client.auth.signUp({email,password,options:{emailRedirectTo:url.origin+'/auth/callback'}});
+    if(error)fail(400,'Could not create the account. Check your details or try signing in.');
+    return json({ok:!!data.session,message:data.session?undefined:'Check your email to confirm your account, then sign in.'});
+   }
+   if(input.action!=='signin')fail(400,'Choose a valid account action.');
+   const {error}=await client.auth.signInWithPassword({email,password});if(error)fail(401,'Could not sign in. Check your email, password, and email confirmation.');return json({ok:true});
   }
-  const event=await db.prepare('SELECT * FROM events WHERE id=? AND owner=?').bind(parts[1],user.userId).first<EventRow>();if(!event)fail(404,'Event not found.');
-  if(parts.length===2&&method==='PATCH'){const body=await req.json() as {closed?:boolean};if(typeof body.closed!=='boolean')fail(400,'Choose an upload status.');await db.prepare('UPDATE events SET closed=? WHERE id=?').bind(body.closed?1:0,event.id).run();return json({ok:true})}
-  if(parts[2]==='photos'&&parts[3]&&method==='DELETE'){const photo=await db.prepare('SELECT key FROM photos WHERE id=? AND event_id=? AND ready=1').bind(parts[3],event.id).first<{key:string}>();if(!photo)fail(404,'Photo not found.');await bucket.delete(photo.key);await db.prepare('DELETE FROM photos WHERE id=? AND event_id=?').bind(parts[3],event.id).run();return json({ok:true})}
+  const db=adminClient(),storage=db.storage.from(PHOTO_BUCKET);
+  if(parts[0]==='events'){
+   const user=await currentUser();if(!user)fail(401,'Sign in to manage your events.');
+   if(parts.length===1&&method==='GET'){
+    const list=checked(await db.from('events').select('*,photos(count)').eq('owner',user.id).eq('photos.status','ready').order('created',{ascending:false}))||[];
+    return json({events:list.map(ev=>({...ev,date:ev.date||'',photoCount:ev.photos?.[0]?.count||0,photos:undefined}))});
+   }
+   if(parts.length===1&&method==='POST'){
+    const input=await body(req),name=typeof input.name==='string'?input.name.trim():'',date=input.date||'';
+    if(!name||name.length>100)fail(400,'Use an event name between 1 and 100 characters.');if(!validEventDate(date))fail(400,'Choose a valid date.');
+    const token=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
+    const created=row(checked(await db.rpc('create_photo_event',{p_owner:user.id,p_name:name,p_date:date||null,p_token:token})) as EventRow|EventRow[]);
+    return json({id:created.id,token:created.token},201);
+   }
+   if(!/^[0-9a-f-]{36}$/i.test(parts[1]||''))fail(404,'Event not found.');
+   const ev=checked(await db.from('events').select('*').eq('id',parts[1]).eq('owner',user.id).maybeSingle()) as EventRow|null;if(!ev)fail(404,'Event not found.');
+   if(parts.length===2&&method==='PATCH'){
+    const input=await body(req);if(typeof input.closed!=='boolean')fail(400,'Choose an upload status.');checked(await db.from('events').update({closed:input.closed}).eq('id',ev.id));return json({ok:true});
+   }
+   if(parts[2]==='photos'&&parts[3]&&method==='DELETE'){
+    const p=checked(await db.from('photos').select('*').eq('id',parts[3]).eq('event_id',ev.id).maybeSingle()) as PhotoRow|null;if(!p)fail(404,'Photo not found.');
+    checked(await db.from('photos').update({status:'deleting'}).eq('id',p.id));
+    const removed=await storage.remove([p.key]);if(removed.error){await db.from('photos').update({status:p.status}).eq('id',p.id);throw removed.error}
+    checked(await db.from('photos').delete().eq('id',p.id));return json({ok:true});
+   }
+  }
+  if(parts[0]==='albums'){
+   if(!/^[0-9a-f]{64}$/i.test(parts[1]||''))fail(404,'This event link is invalid. Ask the organizer for a new QR code.');
+   const ev=checked(await db.from('events').select('*').eq('token',parts[1]).maybeSingle()) as EventRow|null;if(!ev)fail(404,'This event link is invalid. Ask the organizer for a new QR code.');
+   if(parts.length===2&&method==='GET'){
+    const user=await currentUser(),offset=Math.max(0,Math.min(2000,parseInt(url.searchParams.get('offset')||'0')||0));
+    const list=checked(await db.from('photos').select('id,created').eq('event_id',ev.id).eq('status','ready').order('created',{ascending:false}).order('id',{ascending:false}).range(offset,offset+40))||[];
+    const counted=await db.from('photos').select('id',{count:'exact',head:true}).eq('event_id',ev.id).eq('status','ready');if(counted.error)throw counted.error;
+    return json({event:{id:ev.id,name:ev.name,date:ev.date||'',closed:ev.closed,photoCount:counted.count||0,isOwner:user?.id===ev.owner},photos:list.slice(0,40),hasMore:list.length>40});
+   }
+   if(parts[2]==='photos'&&parts[3]&&method==='GET'){
+    const p=checked(await db.from('photos').select('*').eq('id',parts[3]).eq('event_id',ev.id).eq('status','ready').maybeSingle()) as PhotoRow|null;if(!p)fail(404,'Photo not found.');
+    const extension=p.type==='image/jpeg'?'jpg':p.type==='image/png'?'png':'webp';
+    const link=checked(await storage.createSignedUrl(p.key,60,{...(url.searchParams.has('download')?{download:`photogether-${p.id}.${extension}`}:{})}));if(!link)fail(502,'Could not open this photo.');
+    return new Response(null,{status:307,headers:{Location:link.signedUrl,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+   }
+   if(parts[2]==='photos'&&parts.length===3&&method==='POST'){
+    const input=await body(req);if(!validPhotoInput(input))fail(400,'Use JPEG, PNG, or WebP, between 1 byte and 15 MB.');
+    const p=row(checked(await db.rpc('reserve_photo',{p_event_id:ev.id,p_upload_id:input.uploadId,p_type:input.type,p_size:input.size})) as PhotoRow|PhotoRow[]);
+    if(p.status==='ready')return json({id:p.id,ready:true});
+    const stored=await storage.info(p.key);if(stored.data)return json({id:p.id,uploaded:true});
+    if(stored.error&&String(stored.error.statusCode||stored.error.status)!=='404')throw stored.error;
+    const signed=checked(await storage.createSignedUploadUrl(p.key,{upsert:false}));if(!signed)fail(502,'Could not start this upload.');
+    return json({id:p.id,key:p.key,uploadToken:signed.token,bucket:PHOTO_BUCKET},201);
+   }
+   if(parts[2]==='photos'&&parts[3]&&parts[4]==='complete'&&method==='POST'){
+    const input=await body(req);if(typeof input.uploadId!=='string')fail(400,'Invalid upload.');
+    const p=checked(await db.from('photos').select('*').eq('id',parts[3]).eq('event_id',ev.id).eq('upload_id',input.uploadId).maybeSingle()) as PhotoRow|null;
+    if(!p||p.status==='deleting')fail(404,'Photo not found.');if(p.status==='ready')return json({id:p.id});
+    const info=await storage.info(p.key);if(info.error||!info.data)fail(409,'The photo has not reached storage yet. Please retry.');
+    let valid=info.data.size===p.size&&info.data.contentType===p.type;
+    if(valid){
+     const signed=checked(await storage.createSignedUrl(p.key,60));if(!signed)fail(502,'Could not verify this upload.');
+     const prefix=await fetch(signed.signedUrl,{headers:{Range:'bytes=0-31'},cache:'no-store'});
+     if(!prefix.ok||!prefix.body)fail(502,'Could not verify the uploaded photo. Please retry.');
+     valid=imageType(await readImagePrefix(prefix.body))===p.type;
+    }
+    if(!valid){checked(await storage.remove([p.key]));checked(await db.from('photos').delete().eq('id',p.id).eq('status','pending'));fail(415,'The uploaded file is not a valid matching JPEG, PNG, or WebP photo.')}
+    checked(await db.from('photos').update({status:'ready'}).eq('id',p.id).eq('status','pending'));return json({id:p.id});
+   }
+  }
+  return json({error:'Not found.'},404);
+ }catch(error){
+  if(error instanceof HttpError)return json({error:error.message},error.status);
+  const message=error instanceof Error?error.message:String((error as {message?:string})?.message||'');
+  for(const [code,status,text] of [
+   ['EVENT_LIMIT',400,'You can create up to 50 events.'],['UPLOAD_RATE_LIMIT',429,'This event is receiving many uploads. Wait a minute and retry.'],
+   ['UPLOADS_CLOSED',403,'The organizer has closed new uploads.'],['ALBUM_FULL',409,'This album has reached its 2,000-photo limit.'],
+   ['UPLOAD_MISMATCH',409,'Retry the same photo, or choose it again as a new upload.'],['PHOTO_DELETED',404,'This photo has been deleted.'],
+  ] as const){if(message.includes(code))return json({error:text},status)}
+  console.error('Photogether request failed:',message);
+  return json({error:'Cloud request failed. Please retry. The organizer can check storage capacity and server configuration.'},500);
  }
- if(parts[0]==='albums'){
-  const event=await db.prepare('SELECT * FROM events WHERE token=?').bind(parts[1]).first<EventRow>();if(!event)fail(404,'This event link is invalid. Ask the organizer for a new QR code.');
-  if(parts.length===2&&method==='GET'){
-   const user=await getChatGPTUser();const offset=Math.max(0,Math.min(2000,parseInt(url.searchParams.get('offset')||'0')||0));const r=await db.prepare('SELECT id,created FROM photos WHERE event_id=? AND ready=1 ORDER BY created DESC,id DESC LIMIT 41 OFFSET ?').bind(event.id,offset).all();const count=await db.prepare('SELECT count(*) n FROM photos WHERE event_id=? AND ready=1').bind(event.id).first<{n:number}>();return json({event:{id:event.id,name:event.name,date:event.date,closed:!!event.closed,photoCount:count!.n,isOwner:user?.userId===event.owner},photos:r.results.slice(0,40),hasMore:r.results.length>40});
-  }
-  if(parts[2]==='photos'&&parts[3]&&method==='GET'){
-   const p=await db.prepare('SELECT key,type FROM photos WHERE id=? AND event_id=? AND ready=1').bind(parts[3],event.id).first<{key:string;type:string}>();if(!p)fail(404,'Photo not found.');const obj=await bucket.get(p.key);if(!obj)fail(404,'Photo not found.');return new Response(obj.body,{headers:{'Content-Type':p.type,'Content-Length':String(obj.size),'Cache-Control':'private, max-age=60','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',...(url.searchParams.has('download')?{'Content-Disposition':`attachment; filename="photogether-${parts[3]}.${p.type==='image/jpeg'?'jpg':p.type==='image/png'?'png':'webp'}"`}:{})}});
-  }
-  if(parts[2]==='photos'&&parts.length===3&&method==='POST'){
-   if(event.closed)fail(403,'The organizer has closed uploads for this event.');
-   const upload=req.headers.get('x-upload-id')||'';if(!/^[a-zA-Z0-9-]{16,80}$/.test(upload))fail(400,'Invalid upload identifier.');
-   const existing=await db.prepare('SELECT id,key,ready,created FROM photos WHERE event_id=? AND upload_id=?').bind(event.id,upload).first<{id:string;key:string;ready:number;created:number}>();if(existing?.ready)return json({id:existing.id});if(existing){if(existing.created>Date.now()-600000)fail(409,'This photo is still uploading. Wait a moment and retry.');await bucket.delete(existing.key);await db.prepare('DELETE FROM photos WHERE id=? AND ready=0').bind(existing.id).run()}
-   const ip=req.headers.get('cf-connecting-ip')||'local';const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ip)))).map(n=>n.toString(16).padStart(2,'0')).join('');const now=Date.now();const rateKey=`${event.id}:${hash}:${Math.floor(now/60000)}`;
-   const rate=await db.prepare('INSERT INTO rates(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count').bind(rateKey,now+120000).first<{count:number}>();if(rate!.count>120)fail(429,'Too many uploads. Please wait a minute and retry.');
-   await db.prepare('DELETE FROM rates WHERE expires<?').bind(now).run();
-   const max=15*1024*1024;if(Number(req.headers.get('content-length')||0)>max)fail(413,'Choose a photo smaller than 15 MB.');
-   if(!req.body)fail(400,'Choose a photo.');const reader=req.body.getReader();const chunks:Uint8Array[]=[];let size=0;while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>max){await reader.cancel();fail(413,'Choose a photo smaller than 15 MB.')}chunks.push(value)}
-   const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length}let type='';if(size>3&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)type='image/jpeg';else if(size>8&&[137,80,78,71,13,10,26,10].every((n,i)=>bytes[i]===n))type='image/png';else if(size>12&&new TextDecoder().decode(bytes.slice(0,4))==='RIFF'&&new TextDecoder().decode(bytes.slice(8,12))==='WEBP')type='image/webp';if(!type)fail(415,'Use JPEG, PNG, or WebP. You can also take a new photo here.');
-   const id=crypto.randomUUID(),key=`${event.id}/${id}`;
-   const inserted=await db.prepare('INSERT INTO photos(id,event_id,upload_id,key,type,size,created) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM events WHERE id=? AND closed=0) AND (SELECT count(*) FROM photos WHERE event_id=?)<2000').bind(id,event.id,upload,key,type,size,now,event.id,event.id).run();if(!inserted.meta.changes)fail(409,'This album is full or uploads have been closed.');
-   try{await bucket.put(key,bytes,{httpMetadata:{contentType:type}});await db.prepare('UPDATE photos SET ready=1 WHERE id=?').bind(id).run()}catch(err){await bucket.delete(key).catch(()=>{});await db.prepare('DELETE FROM photos WHERE id=?').bind(id).run();throw err}
-   return json({id},201);
-  }
- }
- return json({error:'Not found.'},404);
- }catch(err){if(err instanceof HttpError)return json({error:err.message},err.status);console.error('Request failed',err);return json({error:'Something went wrong. Please try again.'},500)}
 }
 export const GET=route,POST=route,PATCH=route,DELETE=route;
